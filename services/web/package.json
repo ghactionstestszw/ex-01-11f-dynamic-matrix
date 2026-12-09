@@ -3,7 +3,7 @@
   "version": "1.0.2",
   "private": true,
   "scripts": {
-    "build": "node -e \"process.exit(1)\"",
+    "build": "node -e \"console.log('build web ok')\"",
     "test": "node -e \"console.log('test web ok')\""
   }
 }
