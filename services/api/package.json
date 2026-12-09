@@ -1,0 +1,9 @@
+{
+  "name": "api",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node -e \"console.log('build api ok')\"",
+    "test": "node -e \"console.log('test api ok')\""
+  }
+}
