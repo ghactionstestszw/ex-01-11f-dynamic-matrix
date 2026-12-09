@@ -1,0 +1,95 @@
+name: Monorepo CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/**'
+      - '.github/workflows/monorepo.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/**'
+      - '.github/workflows/monorepo.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      has_changes: ${{ steps.set-matrix.outputs.has_changes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed services
+        id: set-matrix
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ZERO=0000000000000000000000000000000000000000
+          case "$EVENT" in
+            pull_request) BASE="$PR_BASE" ;;
+            push) BASE="$BEFORE" ;;
+            *) BASE="" ;;
+          esac
+          if [ -z "$BASE" ] || [ "$BASE" = "$ZERO" ]; then
+            CANDIDATES=$(ls services)
+          else
+            CANDIDATES=$(git diff --name-only "$BASE" "$GITHUB_SHA" -- services/ | cut -d/ -f2 | sort -u)
+          fi
+          CHANGED=""
+          for s in $CANDIDATES; do [ -f "services/$s/package.json" ] && CHANGED="$CHANGED $s"; done
+          JSON=$(printf '%s\n' $CHANGED | jq -R -s -c 'split("\n") | map(select(. != ""))')
+          echo "matrix={\"service\":$JSON}" >> "$GITHUB_OUTPUT"
+          if [ "$JSON" = "[]" ]; then echo "has_changes=false"; else echo "has_changes=true"; fi >> "$GITHUB_OUTPUT"
+          echo "Changed services: $JSON"
+
+  build:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect-changes.outputs.matrix) }}
+    name: build ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Build and test
+        env:
+          SERVICE: ${{ matrix.service }}
+        working-directory: services/${{ matrix.service }}
+        run: |
+          echo "Building $SERVICE"
+          npm run build
+          npm test
+
+  aggregate:
+    needs: [detect-changes, build]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check build results
+        env:
+          DETECT: ${{ needs.detect-changes.result }}
+          RESULT: ${{ needs.build.result }}
+        run: |
+          if [ "$DETECT" != "success" ]; then echo "::error::Change detection: $DETECT"; exit 1; fi
+          case "$RESULT" in
+            success) echo "All service builds succeeded" ;;
+            skipped) echo "No services changed - nothing to build" ;;
+            *) echo "::error::Build result: $RESULT"; exit 1 ;;
+          esac
